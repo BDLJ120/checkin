@@ -340,6 +340,54 @@ const glados = async () => {
       }
       const leftDays = Number(status?.data?.leftDays)
 
+      // 2b. 只读诊断：套餐等级 + 服务端真实的光缆加成分档表
+      // 为什么要看：
+      //   前端写明「Free 账号每次签到上限 2 分」，但 2026-12-02 实际拿到 20 分，
+      //   必须确认账号到底是不是 Free、有没有付费记录（决定上限是否生效）。
+      //   另外 cable bonus 的分档表以前端硬编码为准，服务端 /user/network-insight
+      //   返回的 tiers 才是权威值，两者不一致就说明本脚本的分档已过期。
+      {
+        const d = status?.data || {}
+        console.log(
+          `[${tag}] 🪪 账号等级: vip=${d.vip ?? status?.vip ?? 'null'} ` +
+            `level=${d.level ?? status?.level ?? 'null'} leftDays=${leftDays}`
+        )
+        try {
+          const niRes = await fetch(`https://${domain}/api/user/network-insight`, {
+            method: 'GET',
+            headers,
+          })
+          const ni = await niRes.json()
+          if (ni?.code === 0) {
+            const tiers = ni?.data?.tiers
+            if (Array.isArray(tiers)) {
+              console.log(
+                `[${tag}] 📶 服务端光缆加成分档表: ` +
+                  tiers
+                    .map(
+                      (t) =>
+                        `[${t?.label ?? '?'}~${t?.max ?? '?'}]+${t?.points ?? '?'}` +
+                        `${t?.min != null ? `(min=${t.min})` : ''}`
+                    )
+                    .join(' ')
+              )
+            } else {
+              console.log(`[${tag}] 📶 光缆分档表: 未返回 tiers 字段`)
+            }
+            const cur = ni?.data?.current
+            if (cur) {
+              console.log(
+                `[${tag}] 📶 当前网络分: score=${cur?.score ?? '?'} level=${cur?.level ?? '?'}`
+              )
+            }
+          } else {
+            console.log(`[${tag}] 📶 光缆分档表获取失败: code=${ni?.code ?? '无'}`)
+          }
+        } catch (niErr) {
+          console.log(`[${tag}] 📶 光缆分档表请求异常: ${niErr.message}`)
+        }
+      }
+
       // 3. 积分 + 加成构成
       let currentPoints = null
       let bonusLine = ''

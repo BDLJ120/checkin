@@ -33,16 +33,19 @@ const checkinProof = (nonce) =>
 //   最终积分 = Base + Plan 加成 + Streak 加成 + Cable 加成
 //   Plan  : vip==31 -> +1 | vip==41 -> +1.5 | vip==51 -> +2
 //   Streak: >7 天 -> +1 | >14 天 -> +2
-//   Cable : IQI quality.score  <80 -> +8 | <85 -> +5 | <90 -> +3 | <=95 -> +2 | >95 -> +1
+//   Cable : 服务端 /api/user/network-insight 的 tiers[] 为准（2026-12-02 实测）：
+//           <90 -> +9 | <95 -> +7 | <100 -> +5 | <110 -> +3 | <131 -> +2 | 否则 -> +1
+//           （旧硬编码 <80->+8 / <85->+5 / <90->+3 / <=95->+2 / >95->+1 与服务端不符，已弃用）
 const planBonus = (vip) => (Number(vip) === 31 ? 1 : Number(vip) === 41 ? 1.5 : Number(vip) === 51 ? 2 : 0)
 const streakBonus = (streak) => (Number(streak) > 14 ? 2 : Number(streak) > 7 ? 1 : 0)
 const cableBonus = (score) => {
   const s = Number(score)
   if (!s || s <= 0) return 0
-  if (s < 80) return 8
-  if (s < 85) return 5
-  if (s < 90) return 3
-  if (s <= 95) return 2
+  if (s < 90) return 9
+  if (s < 95) return 7
+  if (s < 100) return 5
+  if (s < 110) return 3
+  if (s < 131) return 2
   return 1
 }
 
@@ -425,7 +428,7 @@ const glados = async () => {
           }
         }
 
-        // 4. 光缆质量指数（决定 Cable 档加成，最高 +8）
+        // 4. 光缆质量指数（决定 Cable 档加成，服务端最高档 +9，需 IQI<90）
         let iqiScore = null
         try {
           const iqiRes = await fetch(`https://${domain}/api/user/iqi`, { method: 'GET', headers })
@@ -468,11 +471,7 @@ const glados = async () => {
         }
         console.log(`[${tag}] 📈 加成构成: ${bonusLine}`)
         if (iqiScore != null) {
-          if (iqiScore < 80) {
-            console.log(`[${tag}] 🎯 当前光缆指数处于低谷，Cable 加成已达最高档 +8`)
-          } else if (iqiScore < 85) {
-            console.log(`[${tag}] 光缆指数 ${iqiScore}，Cable 为 +5 档（低于 80 才能拿到 +8）`)
-          }
+          console.log(`[${tag}] 🎯 光缆指数 ${iqiScore} → Cable +${cB}（服务端分档：<90→+9 / <95→+7 / <100→+5 / <110→+3 / <131→+2 / ≥131→+1）`)
         }
 
         // 5. 交叉校验：识别「接口成功但实际降级」的情况

@@ -10,11 +10,16 @@ name: guard
 #   这里用严格模式独立告警，两者互补。
 #
 # 时间：UTC 15:00 = 北京 23:00，比签到（UTC 16:10）早约 1 小时。
+#
+# 同 run.yml 的教训：schedule 投递逐月延迟（实测中位 6.5h、最大 14.6h，
+# 2026-08 有整天的 slot 被丢弃），所以也改成多 slot 冗余，全部避开整点。
 # ---------------------------------------------------------------------------
 on:
   workflow_dispatch:
   schedule:
     - cron: '0 15 * * *'
+    - cron: '5 3 * * *'
+    - cron: '5 11 * * *'
 
 concurrency:
   group: glados-guard
@@ -29,16 +34,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-
       - name: 协议一致性检查
         run: node guard.js
         env:
           DOMAIN: ${{ secrets.DOMAIN }}
-
       - name: 失败时提示
         if: failure()
         run: |

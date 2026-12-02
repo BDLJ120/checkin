@@ -1,0 +1,78 @@
+name: run
+
+# 定时说明
+# ---------------------------------------------------------------------------
+# GitHub Actions 的 cron 使用 UTC，且官方明确说明「高负载时会延迟，不保证准时，
+# 高负载时段甚至会直接丢弃排队中的 job」。
+#
+# 本仓库实测数据（2026-02 ~ 2026-12，301 次 schedule 投递）：
+#   月份     延迟中位数    最大延迟
+#   2026-02     0.89h        1.12h
+#   2026-05     1.67h        2.52h
+#   2026-09     3.26h        5.80h
+#   2026-11     6.49h       14.65h   <- 12-01 那次直接晚了 14.65 小时
+#   2026-08-23/24 连续两天完全没有投递（slot 被丢弃）
+# 延迟逐月恶化，因此改成「多 slot 冗余」：一天开多个时间窗，
+# 第一个跑成功的后续窗口会自动变成「今日已签到」并安全退出（code=1 幂等）。
+#
+# 时间窗刻意全部避开整点（每小时 00 分）——整点是 GitHub Actions 最拥堵的时刻。
+# 基准窗仍是 UTC 16:10（= 北京次日 00:10），其余为冗余补跑窗。
+#
+# 【重要】不要保留 push 触发器：任何一次 commit/push 都会立刻跑一次签到，
+# 这是「签到时间随机」的最主要原因。改由 schedule + 手动 dispatch 触发。
+# ---------------------------------------------------------------------------
+on:
+  workflow_dispatch:
+  schedule:
+    # 基准窗：北京时间 00:10
+    - cron: '10 16 * * *'
+    # 冗余窗：北京时间 08:10 / 16:10 / 22:10
+    - cron: '10 0 * * *'
+    - cron: '10 8 * * *'
+    - cron: '10 14 * * *'
+
+# 同一时间只允许一个签到实例，避免重复签到 / 并发冲突
+concurrency:
+  group: glados-checkin
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install
+        run: npm ci || npm install
+
+      # 签到前先确认协议没变。宽松模式：只打印告警，不阻断签到，
+      # 避免误报导致漏签；严重变化由独立的 guard.yml 严格告警。
+      - name: Protocol Guard
+        run: node guard.js --soft
+        continue-on-error: true
+        env:
+          DOMAIN: ${{ secrets.DOMAIN }}
+
+      - name: Checkin
+        run: npm run main
+        env:
+          GLADOS: ${{ secrets.GLADOS }}
+          GLADOS_UA: ${{ secrets.GLADOS_UA }}
+          # 多账号：在仓库 Secrets 里按需新增 GLADOS2 / GLADOS3 / …… 即可，
+          # 未配置时值为空字符串，脚本会自动跳过，不影响原有账号。
+          GLADOS2: ${{ secrets.GLADOS2 }}
+          GLADOS_UA2: ${{ secrets.GLADOS_UA2 }}
+          GLADOS2_UA: ${{ secrets.GLADOS2_UA }}
+          GLADOS3: ${{ secrets.GLADOS3 }}
+          GLADOS_UA3: ${{ secrets.GLADOS_UA3 }}
+          GLADOS3_UA: ${{ secrets.GLADOS3_UA }}
+          DOMAIN: ${{ secrets.DOMAIN }}
+          NOTIFY: ${{ secrets.NOTIFY }}
+          AUTO_EXCHANGE: ${{ secrets.AUTO_EXCHANGE }}
+          EXCHANGE_THRESHOLD: ${{ secrets.EXCHANGE_THRESHOLD }}

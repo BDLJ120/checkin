@@ -256,6 +256,7 @@ const glados = async () => {
     const accountNo = index + 1
     const tag = `账号 ${accountNo}|${account.envName}`
     const anomalies = []
+    let srvBd = null
     console.log(`\n[${tag}] ---------- 开始处理 ----------`)
     console.log(`[${tag}] Cookie: ${mask(account.cookie)}`)
 
@@ -286,6 +287,24 @@ const glados = async () => {
       console.log(`[${tag}] 正在执行签到请求（含 challenge）...`)
       const action = await doCheckin(domain, headers)
       console.log(`[${tag}] 签到接口响应码: ${action?.code ?? '无'}`)
+
+      // 服务端把得分拆成 8 个字段（base/level/streak/cable/lucky/site/exitIp/freeCap），
+      // 只打印关键项，避免把账号标识信息写进公开仓库的日志。
+      {
+        const b = action?.breakdown && typeof action.breakdown === 'object' ? action.breakdown : null
+        srvBd = b
+        if (b) {
+          const num = (v) => (v === undefined || v === null ? 'null' : Number(v))
+          console.log(
+            `[${tag}] 🧩 服务端得分构成: base=${num(b.base)} level=${num(b.level)} ` +
+              `streak=${num(b.streak)} cable=${num(b.cable)} lucky=${num(b.lucky)} ` +
+              `site=${num(b.site)} exitIp=${num(b.exitIp)} freeCap=${num(b.freeCap)} ` +
+              `points=${num(b.points)} freeBefore=${num(b.freeBefore)}`
+          )
+        } else {
+          console.log(`[${tag}] 🧩 服务端得分构成: 无 breakdown 字段`)
+        }
+      }
 
       const alreadyCheckedIn = action?.code === 1
       if (action?.code === 4 && action?.reason === 'device-mismatch') {
@@ -338,6 +357,26 @@ const glados = async () => {
         console.log(`[${tag}] 💰 当前积分: ${currentPoints} 点 | 连续签到: ${streak} 天`)
         pointsSummary.push(`账号${accountNo}(${account.envName}): ${currentPoints} 点 / 连续 ${streak} 天`)
 
+        // 积分流水诊断（只打印白名单字段，仓库公开，不能带 PII）
+        if (Array.isArray(history)) {
+          console.log(`[${tag}] 🧾 积分流水最近 ${Math.min(8, history.length)} 条（白名单字段）:`)
+          for (const row of history.slice(0, 8)) {
+            if (!row || typeof row !== 'object') continue
+            const w = {}
+            for (const k of ['id', 'time', 'change', 'balance', 'business', 'type', 'remark', 'note', 'detail']) {
+              if (row[k] !== undefined && row[k] !== null) w[k] = row[k]
+            }
+            console.log(`[${tag}] 🧾 ${JSON.stringify(w)}`)
+          }
+          // 流水里可能带签到明细（服务端某些版本把 breakdown 挂在流水行上）
+          const withExtra = history.find(
+            (r) => r && typeof r === 'object' && Object.keys(r).some((k) => /bonus|base|lucky|cable|streak|extra|meta|breakdown/i.test(k))
+          )
+          if (withExtra) {
+            console.log(`[${tag}] 🧾 含附加字段的流水行键名: ${Object.keys(withExtra).join(',')}`)
+          }
+        }
+
         // 4. 光缆质量指数（决定 Cable 档加成，最高 +8）
         let iqiScore = null
         try {
@@ -362,9 +401,23 @@ const glados = async () => {
         const pB = planBonus(status?.data?.vip ?? status?.vip)
         const sB = streakBonus(streak)
         const cB = cableBonus(iqiScore)
-        bonusLine =
-          `套餐+${pB} / 连续+${sB} / 光缆+${cB}` +
-          (iqiScore != null ? `（IQI=${iqiScore}）` : '（IQI 未取到）')
+        // 优先用服务端返回的真实 breakdown（8 字段），退回到本地反推（3 字段）
+        const srv = srvBd
+        if (srv) {
+          const num = (v) => (v === undefined || v === null ? 0 : Number(v))
+          bonusLine =
+            `服务端 base=${num(srv.base)} / 套餐+${num(srv.level)} / 连续+${num(srv.streak)}` +
+            ` / 光缆+${num(srv.cable)} / 幸运+${num(srv.lucky)} / 域名+${num(srv.site)}` +
+            ` / 出口IP+${num(srv.exitIp)}` +
+            (iqiScore != null ? `（IQI=${iqiScore}）` : '')
+          if (num(srv.freeCap) > 0) {
+            bonusLine += ` / ⚠️ 免费账号上限 ${num(srv.freeCap)} 分`
+          }
+        } else {
+          bonusLine =
+            `套餐+${pB} / 连续+${sB} / 光缆+${cB}` +
+            (iqiScore != null ? `（IQI=${iqiScore}）` : '（IQI 未取到）')
+        }
         console.log(`[${tag}] 📈 加成构成: ${bonusLine}`)
         if (iqiScore != null) {
           if (iqiScore < 80) {
@@ -375,18 +428,32 @@ const glados = async () => {
         }
 
         // 5. 交叉校验：识别「接口成功但实际降级」的情况
-        const expectedMin = 1 + pB + sB + cB
+        // 有服务端 breakdown 时，用它的 8 个字段直接求和核对（最准）；
+        // 没有才退回本地反推的下限（Base1+套餐+连续+光缆）。
+        let expectedMin = 1 + pB + sB + cB
+        let expectedNote = `Base1+套餐${pB}+连续${sB}+光缆${cB}`
+        if (srvBd) {
+          const num = (v) => (v === undefined || v === null ? 0 : Number(v))
+          const sum =
+            num(srvBd.base) + num(srvBd.level) + num(srvBd.streak) + num(srvBd.cable) +
+            num(srvBd.lucky) + num(srvBd.site) + num(srvBd.exitIp)
+          expectedMin = sum
+          expectedNote =
+            `base${num(srvBd.base)}+套餐${num(srvBd.level)}+连续${num(srvBd.streak)}` +
+            `+光缆${num(srvBd.cable)}+幸运${num(srvBd.lucky)}+域名${num(srvBd.site)}` +
+            `+出口IP${num(srvBd.exitIp)}`
+        }
         if (!alreadyCheckedIn && Number.isFinite(gained)) {
           if (gained < expectedMin) {
             anomalies.push({
               level: 'critical',
-              text: `得分低于理论下限：实得 ${gained} 分 < ${expectedMin} 分（Base1+套餐${pB}+连续${sB}+光缆${cB}）`,
+              text: `得分低于理论下限：实得 ${gained} 分 < ${expectedMin} 分（${expectedNote}）`,
             })
             console.log(
               `[${tag}] 🚨 得分异常: ${gained} 分低于理论下限 ${expectedMin} 分，存在加成项未生效`
             )
           } else {
-            console.log(`[${tag}] ✅ 得分校验通过: ${gained} ≥ 理论下限 ${expectedMin}`)
+            console.log(`[${tag}] ✅ 得分校验通过: ${gained} ≥ 理论下限 ${expectedMin}（${expectedNote}）`)
           }
         }
         if (!alreadyCheckedIn && Number(streak) === 0) {

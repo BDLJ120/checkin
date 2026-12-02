@@ -1,0 +1,91 @@
+name: watchdog
+
+# 漏签兜底（仓库内自愈）
+# ---------------------------------------------------------------------------
+# 为什么需要这个：
+#   GitHub 的 schedule 事件投递极不可靠 —— 本仓库实测 2026-02~2026-12，
+#   延迟中位数从 0.89h 一路涨到 6.49h（最大 14.65h），2026-08-23/24
+#   连续两天的 slot 被整段丢弃。
+#   run.yml 改成多 slot 冗余是「第一道保险」，但如果那天所有 slot 都被丢，
+#   签到就彻底没了 —— 连续签到天数断档。
+#
+# 逻辑（幂等）：
+#   1) 查最近 24 小时内 run.yml 有没有成功的运行；有 → 直接退出，什么都不做。
+#   2) 没有 → 用 GITHUB_TOKEN 手动 dispatch 一次 run.yml 补签。
+#      服务端对同一天重复签到返回 code=1（今日已签到），main.js 已正确处理，
+#      不会重复加分，所以「宁可多补也不漏签」是安全的。
+#
+# 判空用的是「运行开始时间所在的北京日期」—— 服务端按北京日期判当天，
+# 投递延迟把昨天的 slot 拖到今天执行时，签的其实是今天，判定依然成立。
+# （用 created_at：列表接口的 started_at 字段返回 null。）
+#
+# 时间窗同样避开整点：整点是 GitHub Actions 最拥堵的时段。
+# ---------------------------------------------------------------------------
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '13 0 * * *'    # 北京 08:13
+    - cron: '13 8 * * *'    # 北京 16:13
+    - cron: '13 14 * * *'   # 北京 22:13
+    - cron: '13 20 * * *'   # 北京 04:13（次日凌晨，覆盖前一天深夜未签的情况）
+
+concurrency:
+  group: glados-watchdog
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检查今天是否已签到
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          NOW_BJ=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          echo "NOW_BJ=$NOW_BJ" >> "$GITHUB_OUTPUT"
+
+          # 最近 24 小时内 run.yml 的成功运行；用 created_at 的北京日期做判断
+          # （注：列表接口的 started_at 字段是 null，只有 created_at 有值）
+          LAST=$(gh api "repos/$GH_REPO/actions/workflows/run.yml/runs?per_page=30" \
+                 --jq "[.workflow_runs[] | select(.name == \"run\")
+                        | select(.conclusion == \"success\")
+                        | select((now - (.created_at | fromdateiso8601)) < 86400)
+                        | .created_at] | first // \"\"")
+
+          if [ -n "$LAST" ]; then
+            BJ=$(TZ=Asia/Shanghai date -d "$LAST" +%Y-%m-%d 2>/dev/null || echo "")
+            echo "最近成功运行开始于 $LAST（北京 $BJ）"
+            if [ "$BJ" = "$NOW_BJ" ]; then
+              echo "今天已签到，无需补跑"
+              echo "NEED_DISPATCH=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "最近成功运行属于 $BJ，不是今天（$NOW_BJ），需要补跑"
+          else
+            echo "最近 24 小时没有成功的签到运行，需要补跑"
+          fi
+          echo "NEED_DISPATCH=true" >> "$GITHUB_OUTPUT"
+
+      - name: 触发补签
+        if: steps.check.outputs.NEED_DISPATCH == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "::warning::检测到今天未签到，watchdog 触发手动补签"
+          gh workflow run run.yml --repo "$GH_REPO" --ref main
+          echo "补签已触发"
+
+      - name: 失败提示
+        if: failure()
+        run: |
+          echo "::error::watchdog 补签失败，请检查 GLaDOS Cookie / 协议是否变更。"

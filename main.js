@@ -491,16 +491,20 @@ const glados = async () => {
             `+出口IP${num(srvBd.exitIp)}`
         }
         if (!alreadyCheckedIn && Number.isFinite(gained)) {
-          if (gained < expectedMin) {
+          // base 是小数（如 2.779），breakdown 字段之和是小数，而 points 是整数。
+          // 服务端按向下取整给分（2026-12-03 实测：sum=7.779 → points=7），
+          // 所以下限要取 floor，否则会把正常的整数得分误判为「低于下限」。
+          const floorMin = Math.floor(expectedMin)
+          if (gained < floorMin) {
             anomalies.push({
               level: 'critical',
-              text: `得分低于理论下限：实得 ${gained} 分 < ${expectedMin} 分（${expectedNote}）`,
+              text: `得分低于理论下限：实得 ${gained} 分 < ${floorMin} 分（${expectedNote}）`,
             })
             console.log(
-              `[${tag}] 🚨 得分异常: ${gained} 分低于理论下限 ${expectedMin} 分，存在加成项未生效`
+              `[${tag}] 🚨 得分异常: ${gained} 分低于理论下限 ${floorMin} 分，存在加成项未生效`
             )
           } else {
-            console.log(`[${tag}] ✅ 得分校验通过: ${gained} ≥ 理论下限 ${expectedMin}（${expectedNote}）`)
+            console.log(`[${tag}] ✅ 得分校验通过: ${gained} ≥ 理论下限 ${floorMin}（${expectedNote}）`)
           }
         }
         if (!alreadyCheckedIn && Number(streak) === 0) {

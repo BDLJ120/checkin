@@ -1,0 +1,65 @@
+name: guard
+
+# 协议一致性检查
+# ---------------------------------------------------------------------------
+# 独立于签到任务运行，只做一件事：确认 GLaDOS 前端仍在用同一套 challenge/proof
+# 协议。发现变化时本 workflow 失败，GitHub 会向仓库 owner 发邮件通知。
+#
+# 为什么不放进 run.yml 做主阻断：
+#   签到前会跑一次宽松模式（--soft）只告警不阻断，避免误报导致漏签；
+#   这里用严格模式独立告警，两者互补。
+#
+# 只读检查、不发签到请求，所以不参与扣分判定。
+# ---------------------------------------------------------------------------
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 15 * * *'
+    - cron: '5 3 * * *'
+    - cron: '5 11 * * *'
+
+concurrency:
+  group: glados-guard
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Setup Cloudflare WARP
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          curl -sSL -o /tmp/pubkey.gpg https://pkg.cloudflareclient.com/pubkey.gpg
+          sudo gpg --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg < /tmp/pubkey.gpg
+          for DIST in "${VERSION_CODENAME:-}" noble jammy; do
+            [ -n "$DIST" ] || continue
+            echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $DIST main" \
+              | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+            if sudo apt-get update -qq 2>/dev/null && sudo apt-get install -y -qq cloudflare-warp; then break; fi
+          done
+          sudo warp-cli --accept-tos registration new || true
+          sudo warp-cli --accept-tos mode warp || true
+          sudo warp-cli --accept-tos connect || true
+          for i in $(seq 1 15); do
+            sleep 3
+            if curl -s --max-time 10 https://www.cloudflare.com/cdn-cgi/trace | grep -q 'warp=on'; then break; fi
+          done
+          curl -s --max-time 20 https://www.cloudflare.com/cdn-cgi/trace || true
+      - name: 协议一致性检查
+        run: node guard.js
+        env:
+          DOMAIN: ${{ secrets.DOMAIN }}
+      - name: 失败时提示
+        if: failure()
+        run: |
+          echo "::error::协议已变化，签到逻辑需要更新。请查看上方日志中的 [CRITICAL] 项。"

@@ -1,0 +1,33 @@
+name: _warp
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  warp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Setup Cloudflare WARP
+        uses: Boostport/setup-cloudflare-warp@v1
+        with:
+          token: ${{ secrets.GLADOS }}
+          cfwarp_license: ''
+          wait_for_connection: true
+      - name: Show egress
+        run: |
+          curl -s --max-time 25 https://www.cloudflare.com/cdn-cgi/trace || echo TRACE_FAIL
+          echo "--- ipify ---"
+          curl -s --max-time 25 https://api.ipify.org || echo IPIFY_FAIL
+          echo ""
+      - name: Install
+        run: npm ci || npm install
+      - name: Checkin
+        run: npm run main
+        env:
+          GLADOS: ${{ secrets.GLADOS }}
+          GLADOS_UA: ${{ secrets.GLADOS_UA }}
